@@ -3,7 +3,7 @@ use alloc::boxed::Box;
 
 use embedded_graphics::{
     Drawable,
-    mono_font::{MonoFont, MonoTextStyle, ascii::FONT_4X6},
+    mono_font::{MonoFont, MonoTextStyle, ascii::FONT_5X7},
     pixelcolor::Rgb888,
     prelude::{Dimensions, DrawTarget, Point, Primitive, RgbColor, Size},
     primitives::{Circle, Line, PrimitiveStyle, Rectangle, Styled},
@@ -73,7 +73,7 @@ impl FixedWidthText {
             text: fixed_text,
             color,
             position,
-            font: &FONT_4X6,
+            font: &FONT_5X7,
         }
     }
 

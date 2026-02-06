@@ -10,7 +10,7 @@ use embassy_sync::{
 use embassy_time::Ticker;
 use embedded_graphics::{
     pixelcolor::Rgb888,
-    prelude::{DrawTarget, Point, RgbColor},
+    prelude::{DrawTarget, Point},
 };
 use embedded_io::Write;
 use esp_hal::{
@@ -22,7 +22,7 @@ use crate::{
     drawing_core::{
         animation::Animation,
         canvas::{LightCanvas, StatefulCanvas},
-        drawable::{FixedWidthText, Sprite, SpriteType},
+        drawable::{Sprite, SpriteType},
     },
     radio::{
         RadioController,
@@ -198,29 +198,8 @@ impl<
 
             match event.action() {
                 ClientboundAction::ReceivedTime { timestamp } => {
-                    let epoch_time = Instant::now().duration_since_epoch();
-                    let time = DateTime::from_timestamp(
-                        (timestamp + epoch_time.as_secs()) as i64 + TZ_OFFSET,
-                        0,
-                    )
-                    .unwrap();
-
-                    let hour = time.hour();
-                    let minute = time.minute();
-
-                    let mut buffer = [0u8; 6];
-                    write!(&mut buffer[..], "{hour:02}:{minute:02}").unwrap();
-
-                    let time_text = FixedWidthText::new(
-                        str::from_utf8(&buffer).unwrap(),
-                        Rgb888::WHITE,
-                        Point::new(4, 6),
-                    );
-
-                    let (time_obj, _) = self
-                        .canvas_mut()
-                        .draw_reserved(time_text, TIME_TEXT)
-                        .unwrap();
+                    let (time_obj, _) = self.canvas_mut().draw_reserved("", TIME_TEXT).unwrap();
+                    time_obj.set_position::<BOARD_WIDTH, BOARD_HEIGHT>(Point::new(2, 6));
                     time_obj.animate(
                         Animation::Tick {
                             update: alloc::sync::Arc::new(move |obj, _delta| {
@@ -231,17 +210,12 @@ impl<
                                 )
                                 .unwrap();
 
-                                let (pm, hour) = time.hour12();
+                                let hour = time.hour();
                                 let minute = time.minute();
 
                                 let mut buffer = [0u8; 10];
 
-                                write!(
-                                    &mut buffer[..],
-                                    "{hour:02}:{minute:02} {}",
-                                    if pm { "PM" } else { "AM" }
-                                )
-                                .unwrap();
+                                write!(&mut buffer[..], "{hour:02}:{minute:02}").unwrap();
 
                                 obj.set_text(str::from_utf8(&buffer).unwrap());
                             }),

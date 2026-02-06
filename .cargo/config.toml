@@ -1,0 +1,13 @@
+[target.riscv32imac-unknown-none-elf]
+runner = "espflash flash --monitor --chip esp32c6"
+
+[env]
+ESP_LOG = "info"
+
+[build]
+rustflags = ["-C", "force-frame-pointers", "-Z", "stack-protector=all"]
+
+target = "riscv32imac-unknown-none-elf"
+
+[unstable]
+build-std = ["alloc", "core"]

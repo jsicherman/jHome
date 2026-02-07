@@ -5,13 +5,19 @@ use embedded_graphics::{
     Drawable,
     mono_font::{MonoFont, MonoTextStyle, ascii::FONT_5X7},
     pixelcolor::Rgb888,
-    prelude::{Dimensions, DrawTarget, Point, Primitive, RgbColor, Size},
-    primitives::{Circle, Line, PrimitiveStyle, Rectangle, Styled},
+    prelude::{Dimensions, DrawTarget, Point, RgbColor, Size},
+    primitives::{Circle, PrimitiveStyle, Rectangle, Styled},
     text::Text,
 };
 use esp_hal::time::{Duration, Instant};
 
-use crate::drawing_core::animation::{AnimatedSceneObject, Animation};
+use crate::drawing::{
+    core::{
+        animation::{AnimatedSceneObject, Animation},
+        sprites::Sprite,
+    },
+    ui::{UiComponent, components::UiComponentType},
+};
 
 /// A scene object which is composed of two or more other scene objects.
 #[derive(Clone)]
@@ -102,87 +108,6 @@ impl<'a> From<&'a FixedWidthText> for Text<'a, MonoTextStyle<'a, Rgb888>> {
     }
 }
 
-/// A sprite that can be drawn onto the canvas.
-#[derive(Clone, Copy)]
-pub struct Sprite {
-    position: Point,
-    color: Rgb888,
-    r#type: SpriteType,
-}
-
-/// The type of sprite to draw.
-#[derive(Clone, Copy)]
-pub enum SpriteType {
-    Bluetooth,
-}
-
-impl Sprite {
-    pub fn new(r#type: SpriteType, position: Point, color: Rgb888) -> Self {
-        Self {
-            position,
-            color,
-            r#type,
-        }
-    }
-
-    pub fn position(&self) -> Point {
-        self.position
-    }
-
-    pub fn draw<D: DrawTarget<Color = Rgb888>>(&self, display: &mut D) -> Result<(), D::Error> {
-        match self.r#type {
-            SpriteType::Bluetooth => {
-                Line::new(
-                    Point::new(self.position.x + 2, self.position.y),
-                    Point::new(self.position.x + 2, self.position.y + 7),
-                )
-                .into_styled(PrimitiveStyle::with_stroke(self.color, 1))
-                .draw(display)?;
-
-                // Top right diagonal
-                Line::new(
-                    Point::new(self.position.x + 2, self.position.y),
-                    Point::new(self.position.x + 4, self.position.y + 2),
-                )
-                .into_styled(PrimitiveStyle::with_stroke(self.color, 1))
-                .draw(display)?;
-
-                // Top left diagonal (crosses center)
-                Line::new(
-                    Point::new(self.position.x, self.position.y + 2),
-                    Point::new(self.position.x + 4, self.position.y + 5),
-                )
-                .into_styled(PrimitiveStyle::with_stroke(self.color, 1))
-                .draw(display)?;
-
-                // Bottom right diagonal
-                Line::new(
-                    Point::new(self.position.x + 2, self.position.y + 7),
-                    Point::new(self.position.x + 4, self.position.y + 5),
-                )
-                .into_styled(PrimitiveStyle::with_stroke(self.color, 1))
-                .draw(display)?;
-
-                // Bottom left diagonal (crosses center)
-                Line::new(
-                    Point::new(self.position.x, self.position.y + 5),
-                    Point::new(self.position.x + 4, self.position.y + 2),
-                )
-                .into_styled(PrimitiveStyle::with_stroke(self.color, 1))
-                .draw(display)?;
-            }
-        }
-
-        Ok(())
-    }
-
-    pub fn bounding_box(&self) -> Rectangle {
-        match self.r#type {
-            SpriteType::Bluetooth => Rectangle::new(self.position, Size::new(8, 8)),
-        }
-    }
-}
-
 /// A scene object is an object that has known drawing behavior.
 #[derive(Clone)]
 pub enum SceneObject {
@@ -192,6 +117,7 @@ pub enum SceneObject {
     Circle(StatefulObject<Styled<Circle, PrimitiveStyle<Rgb888>>>),
     CompoundObject(Box<CompoundSceneObject>),
     AnimatedObject(Box<AnimatedSceneObject>),
+    UiComponent(UiComponentType),
 }
 
 impl From<&str> for SceneObject {
@@ -232,6 +158,7 @@ impl SceneObject {
             Self::CompoundObject(compound) => compound.front.position(),
             Self::AnimatedObject(object) => object.object.position(),
             Self::Sprite(sprite) => sprite.object.position(),
+            Self::UiComponent(component) => component.bounds().top_left,
         }
     }
 
@@ -289,6 +216,9 @@ impl SceneObject {
             Self::AnimatedObject(object) => {
                 object.object.set_visible(visible);
             }
+            Self::UiComponent(component) => {
+                component.set_visible(visible);
+            }
         }
 
         self
@@ -342,6 +272,9 @@ impl SceneObject {
                     *stroke = color;
                 }
             }
+            SceneObject::UiComponent(component) => {
+                component.set_color(color);
+            }
         }
 
         self
@@ -353,6 +286,7 @@ impl SceneObject {
             Self::Sprite(sprite) => sprite.object.bounding_box(),
             Self::Rectangle(r) => r.object.bounding_box(),
             Self::Circle(c) => c.object.bounding_box(),
+            Self::UiComponent(component) => component.bounds(),
             Self::CompoundObject(co) => {
                 let b1 = co.front.bounding_box();
                 if let Some(back_obj) = &co.back {
@@ -406,6 +340,9 @@ impl SceneObject {
             Self::Circle(circle) => {
                 circle.object.primitive.top_left = position;
             }
+            Self::UiComponent(component) => {
+                component.set_position(position);
+            }
             Self::CompoundObject(compound) => {
                 compound.move_by::<WIDTH, HEIGHT>(dx, dy);
             }
@@ -446,6 +383,12 @@ impl Drawable for SceneObject {
             Self::Circle(circle) => {
                 if circle.visible {
                     circle.object.draw(display)?;
+                }
+                Ok(())
+            }
+            Self::UiComponent(component) => {
+                if component.is_visible() {
+                    component.draw(display)?;
                 }
                 Ok(())
             }

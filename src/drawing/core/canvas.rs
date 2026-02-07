@@ -3,8 +3,8 @@ use embedded_graphics::pixelcolor::Rgb888;
 use embedded_graphics::prelude::{Dimensions, DrawTarget, Point};
 use esp_hal::time::Duration;
 
-use crate::drawing_core::Origin;
-use crate::drawing_core::drawable::SceneObject;
+use crate::drawing::core::Origin;
+use crate::drawing::core::drawable::SceneObject;
 
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
@@ -186,6 +186,7 @@ impl<const WIDTH: u32, const HEIGHT: u32, const STACK_SIZE: usize, T: LightCanva
     pub fn untrack(&mut self, obj: usize) {
         if obj < STACK_SIZE {
             self.stack[obj] = None;
+            self.reserved[obj] = false;
         }
     }
 

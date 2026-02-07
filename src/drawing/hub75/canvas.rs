@@ -6,8 +6,9 @@ use embedded_graphics::{
 };
 use esp_hal::Async;
 use esp_hub75::{Hub75, framebuffer::plain::DmaFrameBuffer};
+use static_cell::StaticCell;
 
-use crate::drawing_core::{
+use crate::drawing::core::{
     Origin,
     canvas::{FlushError, LightCanvas},
 };
@@ -17,7 +18,6 @@ use crate::drawing_core::{
 /// The LED manager supports arbitrary 2D shapes and provides methods for drawing shapes,
 /// text, and images onto the LED matrix.
 pub struct Canvas<
-    'a,
     const N: usize,
     const WIDTH: usize,
     const HEIGHT: usize,
@@ -26,13 +26,13 @@ pub struct Canvas<
     const FRAME_COUNT: usize,
     const ORIGIN: u8,
 > {
-    hardware: Option<Hub75<'a, Async>>,
+    hardware: Option<Hub75<'static, Async>>,
     current_limit: u32,
-    data: DmaFrameBuffer<HEIGHT, WIDTH, NROWS, BITS, FRAME_COUNT>,
+    // FIXME: this ignores the config
+    data: &'static mut DmaFrameBuffer<32, 128, 16, 4, 15>,
 }
 
 impl<
-    'a,
     const N: usize,
     const WIDTH: usize,
     const HEIGHT: usize,
@@ -40,9 +40,9 @@ impl<
     const NROWS: usize,
     const FRAME_COUNT: usize,
     const ORIGIN: u8,
-> LightCanvas for Canvas<'a, N, WIDTH, HEIGHT, BITS, NROWS, FRAME_COUNT, ORIGIN>
+> LightCanvas for Canvas<N, WIDTH, HEIGHT, BITS, NROWS, FRAME_COUNT, ORIGIN>
 {
-    type Hardware = Hub75<'a, Async>;
+    type Hardware = Hub75<'static, Async>;
     const N: usize = N;
     const WIDTH: u32 = { WIDTH as u32 };
     const HEIGHT: u32 = { HEIGHT as u32 };
@@ -56,10 +56,18 @@ impl<
             panic!("Shape does not match the number of LEDs");
         }
 
+        log::info!(
+            "[canvas] initializing {WIDTH}x{HEIGHT} 1/{NROWS} canvas \
+            with origin={:?}, {BITS} bits per color and {FRAME_COUNT} frames",
+            Self::ORIGIN
+        );
+
+        static FRAMEBUFFER: StaticCell<DmaFrameBuffer<32, 128, 16, 4, 15>> = StaticCell::new();
+
         Self {
             hardware: None,
             current_limit: 2000,
-            data: DmaFrameBuffer::new(),
+            data: FRAMEBUFFER.init_with(DmaFrameBuffer::new),
         }
     }
 
@@ -117,7 +125,6 @@ impl<
 }
 
 impl<
-    'a,
     const N: usize,
     const WIDTH: usize,
     const HEIGHT: usize,
@@ -125,7 +132,7 @@ impl<
     const NROWS: usize,
     const FRAME_COUNT: usize,
     const ORIGIN: u8,
-> Dimensions for Canvas<'a, N, WIDTH, HEIGHT, BITS, NROWS, FRAME_COUNT, ORIGIN>
+> Dimensions for Canvas<N, WIDTH, HEIGHT, BITS, NROWS, FRAME_COUNT, ORIGIN>
 {
     fn bounding_box(&self) -> Rectangle {
         Rectangle::new(
@@ -136,7 +143,6 @@ impl<
 }
 
 impl<
-    'a,
     const N: usize,
     const WIDTH: usize,
     const HEIGHT: usize,
@@ -144,7 +150,7 @@ impl<
     const NROWS: usize,
     const FRAME_COUNT: usize,
     const ORIGIN: u8,
-> DrawTarget for Canvas<'a, N, WIDTH, HEIGHT, BITS, NROWS, FRAME_COUNT, ORIGIN>
+> DrawTarget for Canvas<N, WIDTH, HEIGHT, BITS, NROWS, FRAME_COUNT, ORIGIN>
 {
     type Color = Rgb888;
     type Error = core::convert::Infallible;

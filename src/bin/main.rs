@@ -5,20 +5,46 @@
 
 extern crate alloc;
 
+use core::pin::pin;
+
 use embassy_executor::Spawner;
+use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use esp_backtrace as _;
-use esp_hal::Config;
-use esp_hal::clock::CpuClock;
-use esp_hal::time::Rate;
-use esp_hal::timer::timg::TimerGroup;
-use esp_hub75::framebuffer::plain::DmaFrameBuffer;
-use esp_hub75::framebuffer::{compute_frame_count, compute_rows};
-use esp_hub75::{Hub75, Hub75Pins16};
+use esp_hal::{Config, clock::CpuClock, time::Rate, timer::timg::TimerGroup};
+use esp_hub75::{
+    Hub75, Hub75Pins16,
+    framebuffer::{compute_frame_count, compute_rows, plain::DmaFrameBuffer},
+};
 use esp_println::logger;
-use home_controller::BoardOrchestrator;
-use home_controller::drawing::canvas::Canvas;
-use home_controller::drawing_core::Origin;
-use home_controller::drawing_core::canvas::LightCanvas;
+use esp_radio::Controller;
+use home_controller::{
+    BoardOrchestrator,
+    drawing::{core::Origin, hub75::canvas::Canvas},
+};
+use rs_matter::{
+    clusters,
+    crypto::{Crypto, SharedRand, default_crypto},
+    dm::{
+        Async, Dataver, EmptyHandler, EpClMatcher, Node,
+        clusters::{
+            desc::{self, ClusterHandler},
+            on_off::{self, OnOffHooks, test::TestOnOffDeviceLogic},
+        },
+        devices::{
+            DEV_TYPE_ON_OFF_LIGHT,
+            test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET},
+        },
+    },
+};
+use rs_matter::{
+    devices,
+    dm::{Endpoint, networks::wireless::Wifi},
+};
+use rs_matter_embassy::wireless::{EmbassyWifi, EmbassyWirelessMatterStack};
+use rs_matter_embassy::{epoch::epoch, matter::utils::init::InitMaybeUninit};
+use rs_matter_embassy::{eth::EmbassyNetContext, wireless::esp::EspWifiDriver};
+use rs_matter_stack::{persist::DummyKvBlobStore, rand::reseeding_csprng};
+use static_cell::StaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -67,7 +93,8 @@ async fn main(spawner: Spawner) -> ! {
         >,
         WIDTH,
         HEIGHT,
-    >::new(Some(peripherals.WIFI), Some(peripherals.BT), None, &spawner);
+    >::new("jHome", peripherals.WIFI, peripherals.BT, None, &spawner)
+    .unwrap();
 
     let hub75 = Hub75::new_async(
         peripherals.PARL_IO,
@@ -93,7 +120,108 @@ async fn main(spawner: Spawner) -> ! {
     )
     .unwrap();
 
-    orchestrator.canvas_mut().inner_mut().attach(hub75);
-    orchestrator.init();
-    orchestrator.run().await
+    let stack: &mut EmbassyWirelessMatterStack<'static, 16500, Wifi, EmbassyNetContext, ()> =
+        alloc::boxed::Box::leak::<'static>(alloc::boxed::Box::<
+            EmbassyWirelessMatterStack<16500, Wifi, EmbassyNetContext, ()>,
+        >::new_uninit())
+        .init_with(EmbassyWirelessMatterStack::init(
+            &TEST_DEV_DET,
+            TEST_DEV_COMM,
+            &TEST_DEV_ATT,
+            epoch,
+        ));
+
+    let _trng_source = esp_hal::rng::TrngSource::new(peripherals.RNG, peripherals.ADC1);
+    let crypto = rs_matter::crypto::backend::rustcrypto::RustCrypto::new(
+        reseeding_csprng(esp_hal::rng::Trng::try_new().unwrap(), 1000).unwrap(),
+        DAC_PRIVKEY,
+    );
+
+    let mut weak_rand = crypto.weak_rand().unwrap();
+
+    let on_off = on_off::OnOffHandler::new_standalone(
+        Dataver::new_rand(&mut weak_rand),
+        LIGHT_ENDPOINT_ID,
+        TestOnOffDeviceLogic::new(true),
+    );
+
+    let handler = EmptyHandler
+        // Our on-off cluster, on Endpoint 1
+        .chain(
+            EpClMatcher::new(
+                Some(LIGHT_ENDPOINT_ID),
+                Some(TestOnOffDeviceLogic::CLUSTER.id),
+            ),
+            on_off::HandlerAsyncAdaptor(&on_off),
+        )
+        // Each Endpoint needs a Descriptor cluster too
+        // Just use the one that `rs-matter` provides out of the box
+        .chain(
+            EpClMatcher::new(Some(LIGHT_ENDPOINT_ID), Some(desc::DescHandler::CLUSTER.id)),
+            Async(desc::DescHandler::new(Dataver::new_rand(&mut weak_rand)).adapt()),
+        );
+
+    // Create the persister & load any previously saved state
+    // `EmbassyPersist`+`EmbassyKvBlobStore` saves to a user-supplied NOR Flash region
+    // However, for this demo and for simplicity, we use a dummy persister that does nothing
+    let persist = stack
+        .create_persist_with_comm_window(&crypto, DummyKvBlobStore)
+        .await
+        .unwrap();
+
+    static INIT: StaticCell<Controller<'static>> = StaticCell::new();
+    let init = INIT.init_with(|| esp_radio::init().unwrap());
+
+    let wifi: EmbassyWifi<
+        'static,
+        EspWifiDriver<'static, 'static>,
+        &SharedRand<CriticalSectionRawMutex, _>,
+    > = EmbassyWifi::new(
+        EspWifiDriver::new(init, peripherals.WIFI, peripherals.BT),
+        weak_rand,
+        true, // Use a random BLE address
+        stack,
+    );
+
+    // Run the Matter stack with our handler
+    // Using `pin!` is completely optional, but reduces the size of the final future
+    //
+    // This step can be repeated in that the stack can be stopped and started multiple times, as needed.
+    let matter = pin!(stack.run_coex(
+        // The Matter stack needs to instantiate an `embassy-net` `Driver` and `Controller`
+        wifi,
+        // The Matter stack needs a persister to store its state
+        &persist,
+        // The crypto provider
+        &crypto,
+        // Our `AsyncHandler` + `AsyncMetadata` impl
+        (NODE, handler),
+        // No user future to run
+        (),
+    ));
+
+    // Run Matter
+    matter.await.unwrap();
+
+    loop {}
+
+    //orchestrator.attach(hub75);
+    //orchestrator.run().await
 }
+
+/// Endpoint 0 (the root endpoint) always runs
+/// the hidden Matter system clusters, so we pick ID=1
+const LIGHT_ENDPOINT_ID: u16 = 1;
+
+/// The Matter Light device Node
+const NODE: Node = Node {
+    id: 0,
+    endpoints: &[
+        EmbassyWirelessMatterStack::<0, Wifi, ()>::root_endpoint(),
+        Endpoint {
+            id: LIGHT_ENDPOINT_ID,
+            device_types: devices!(DEV_TYPE_ON_OFF_LIGHT),
+            clusters: clusters!(desc::DescHandler::CLUSTER, TestOnOffDeviceLogic::CLUSTER),
+        },
+    ],
+};

@@ -3,7 +3,9 @@ use embedded_graphics::prelude::Point;
 pub mod animation;
 pub mod canvas;
 pub mod drawable;
+pub mod sprites;
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Origin {
     TopLeft = 0,
